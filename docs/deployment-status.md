@@ -20,6 +20,41 @@ This is a dated observation, not a continuous health monitor. Times below are UT
   showed both streams fresh, DT24 64 frames per interval and advancing Ruuvi
   measurements. There is no long-duration stability guarantee.
 
+## Ruuvi reception gaps, investigated 2026-11-20
+
+Symptom: DT24 telemetry stays fresh while Ruuvi is often stale, sometimes for
+over an hour (see the baseline in [scan-first-experiment.md](scan-first-experiment.md)).
+
+Evidence (captures in `/home/palich/hermes/ble-mqtt-deploy` on zigbeegate):
+
+- `ruuvi-only-20261120-204343.btsnoop` (+ `.scan.txt`, `.decoded.txt`): 181 s
+  of `hcitool lescan` with DT24 NOT connected (it was advertising as
+  `DT24PW_BLE`). Scan parameters: active, 10/10 ms, accept-all, duplicate
+  filtering off. 11461 advertising reports from 19 advertisers, zero reported
+  drops, zero reports from `DE:4D:F8:3F:DA:91`, no `Ruuvi ...` name and no
+  manufacturer `0x0499` data from any address.
+- `ruuvi-hci.btsnoop`: 180 s with the DT24 connection active (192 ATT
+  notifications), 6908 reports from 19 advertisers, zero Ruuvi reports.
+- No report weaker than -90 dBm appears for any advertiser in these captures;
+  the weakest devices average -86..-87 dBm and yield few reports. This is the
+  practical sensitivity floor of this adapter at this location.
+- Ruuvi RSSI in `ble-mqtt` health lines over the preceding 48 h, when received:
+  -86 (3), -87 (17), -88 (41), -89 (38), -90 (44), -91 (7), -92 (7).
+- The operator reports that a phone (nRF Connect) next to the adapter also
+  frequently loses the Ruuvi; a larger external antenna on the adapter did not
+  noticeably help.
+
+Conclusion: the Ruuvi signal at zigbeegate sits at the receiver sensitivity
+floor, so reception is intermittent. Scanning itself works, and the gaps occur
+with and without the DT24 connection. Software changes (scan-first ordering,
+scan watchdog, scan parameters) are not expected to fix this. The remedy is
+link margin: shorter distance (adapter on a USB extension or Ruuvi relocated),
+fewer obstructions, or a separate receiver near the tag. A healthy result is
+Ruuvi RSSI consistently around -80 dBm or stronger in health lines with no
+`fresh=no` summaries. A newer Bluetooth 5 adapter would need verification first:
+the kernel may switch it to extended scan commands, which can conflict with the
+legacy raw HCI scan commands used by `gattclient-ruuvi`.
+
 ## Native artifacts
 
 | Build | SHA-256 |

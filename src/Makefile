@@ -67,6 +67,8 @@ combined-integration-test: $(DST) combined-test ../tests/test_dual_mqtt
 	python3 ../tests/test_observer.py
 	python3 ../tests/test_install_combined.py
 	python3 ../tests/test_update_quiet.py
+	python3 ../tests/test_scan_first_wrapper.py
+	python3 ../tests/test_scan_first_cli.py ./gattclient-ruuvi
 	python3 ../tests/test_combined_config.py ./gattclient-ruuvi
 	python3 ../tests/test_dual_mqtt.py ../tests/test_dual_mqtt
 

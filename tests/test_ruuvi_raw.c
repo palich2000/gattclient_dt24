@@ -45,8 +45,18 @@ int main(void) {
     const uint8_t packet[]={4,0x3e,43,2,1,2,1,0x91,0xda,0x3f,0xf8,0x4d,0xde,31,
       2,1,6,27,0xff,0x99,4,
       5,0x11,0x62,0x55,0x2e,0xbc,0x3f,3,0x90,0xfd,0xe8,0,0x20,0xc2,0xb6,0x88,0x82,0xc5,0xde,0x4d,0xf8,0x3f,0xda,0x91,0xba};
+    /* Warmup must ignore other MACs, time out, and permit cancellation. */
+    assert(ruuvi_raw_wait_first(r,20001,-1)==-1);
+    uint8_t other[sizeof(packet)];memcpy(other,packet,sizeof(packet));other[7]^=1;
+    assert(write(sockets[1],other,sizeof(other))==(ssize_t)sizeof(other));
+    assert(ruuvi_raw_wait_first(r,20,-1)==0);
+    int cancel[2];assert(pipe(cancel)==0);assert(write(cancel[1],"x",1)==1);
+    assert(ruuvi_raw_wait_first(r,20000,cancel[0])==-2);
+    close(cancel[0]);close(cancel[1]);
     time_offset=61*G_USEC_PER_SEC;
     assert(write(sockets[1],packet,sizeof(packet))==(ssize_t)sizeof(packet));
+    assert(ruuvi_raw_wait_first(r,20000,-1)==1);
+    assert(enabled==1 && disabled==0); /* Keep scanning through DT24 setup. */
     mainloop_add_timeout(3000,watchdog,NULL,NULL);
     assert(mainloop_run()==0 && delivered==1);
     ruuvi_raw_stop(r);

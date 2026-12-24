@@ -65,6 +65,7 @@
 #include "dlog.h"
 #ifdef GATT_RUUVI
 #include "ruuvi_raw.h"
+#include <sys/signalfd.h>
 #include <gio/gio.h>
 static unsigned long combined_dt24_frames, combined_health_frames;
 static double combined_last_dt24, combined_next_health;
@@ -2210,6 +2211,7 @@ static struct option main_options[] = {
 #ifdef GATT_RUUVI
         {"ruuvi",          1, 0, 1001},
         {"duration",       1, 0, 1002},
+        {"scan-first",     0, 0, 1003},
 #endif
         {"index",          1, 0, 'i'},
         {"dest",           1, 0, 'd'},
@@ -2236,6 +2238,7 @@ int main(int argc, char *argv[]) {
 #ifdef GATT_RUUVI
     const char *ruuvi_mac=NULL;
     unsigned duration=0;
+    bool scan_first=false;
     int combined_result=EXIT_SUCCESS;
 #endif
     int sec = BT_SECURITY_LOW;
@@ -2278,6 +2281,9 @@ int main(int argc, char *argv[]) {
             case 'C':
                 break;
 #ifdef GATT_RUUVI
+            case 1003:
+                scan_first=true;
+                break;
             case 1001:
                 if (strlen(optarg)!=17) return EXIT_FAILURE;
                 g_strlcpy(cfg.ruuvi_mac,optarg,sizeof(cfg.ruuvi_mac));
@@ -2421,6 +2427,7 @@ int main(int argc, char *argv[]) {
         combined_mode=true;
         disable_console=true;
     }
+    if (scan_first && !combined_mode) { fprintf(stderr,"--scan-first requires --ruuvi\n");return EXIT_FAILURE; }
     if (duration && !combined_mode) { fprintf(stderr,"--duration requires --ruuvi\n");return EXIT_FAILURE; }
 #endif
     if (check_config) {
@@ -2461,13 +2468,34 @@ int main(int argc, char *argv[]) {
 
     while (!terminate) {
         mainloop_init();
-
+#ifdef GATT_RUUVI
+        struct ruuvi_raw *raw=NULL;
+        if (scan_first) {
+            int cancel=signalfd(-1,&mask,SFD_CLOEXEC|SFD_NONBLOCK);
+            if (cancel<0) { if (!disable_mqtt) mosq_destroy(); return EXIT_FAILURE; }
+            raw=ruuvi_raw_start(dev_id,ruuvi_mac,&cfg,combined_publish,&cfg);
+            if (!raw) { close(cancel); if (!disable_mqtt) mosq_destroy(); return EXIT_FAILURE; }
+            double started=g_get_monotonic_time()/1000000.0;
+            daemon_log(LOG_INFO,"Scan-first: waiting for first target Ruuvi report, maximum 20 seconds");
+            int ready=ruuvi_raw_wait_first(raw,20000,cancel);
+            close(cancel);
+            if (ready<0) {
+                daemon_log(ready==-2?LOG_INFO:LOG_ERR,"Scan-first: %s; DT24 connection not attempted",ready==-2?"cancelled":"receive failed");
+                ruuvi_raw_stop(raw);
+                if (!disable_mqtt) mosq_destroy();
+                return ready==-2?EXIT_SUCCESS:EXIT_FAILURE;
+            }
+            daemon_log(LOG_INFO,"Scan-first: %s after %.3fs; connecting DT24 with scan still enabled",
+                ready?"first target report":"20-second deadline",
+                g_get_monotonic_time()/1000000.0-started);
+        }
+#endif
         while (true) {
             fd = l2cap_le_att_connect(&src_addr, &dst_addr, dst_type, sec);
             if (fd >= 0)
                 break;
 #ifdef GATT_RUUVI
-            if (combined_mode) { if (!disable_mqtt) mosq_destroy(); return EXIT_FAILURE; }
+            if (combined_mode) { ruuvi_raw_stop(raw); if (!disable_mqtt) mosq_destroy(); return EXIT_FAILURE; }
 #endif
             PRLOGE("Connection failed, try again...");
             sleep(5);
@@ -2476,6 +2504,10 @@ int main(int argc, char *argv[]) {
         cli = client_create(fd, mtu);
         if (!cli) {
             close(fd);
+#ifdef GATT_RUUVI
+            ruuvi_raw_stop(raw);
+#endif
+            if (!disable_mqtt) mosq_destroy();
             return EXIT_FAILURE;
         }
         cli->hci_socket = hci_open_dev(dev_id);
@@ -2498,9 +2530,8 @@ int main(int argc, char *argv[]) {
         mainloop_set_signal(&mask, signal_cb, NULL, NULL);
 
 #ifdef GATT_RUUVI
-        struct ruuvi_raw *raw=NULL;
         if (combined_mode) {
-            raw=ruuvi_raw_start(dev_id,ruuvi_mac,&cfg,combined_publish,&cfg);
+            if (!raw) raw=ruuvi_raw_start(dev_id,ruuvi_mac,&cfg,combined_publish,&cfg);
             if (!raw) {
                 hci_close_dev(cli->hci_socket); client_destroy(cli);
                 if (!disable_mqtt) mosq_destroy();

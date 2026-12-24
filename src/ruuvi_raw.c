@@ -8,6 +8,8 @@
 #include "mainloop.h"
 #include "dlog.h"
 #include <errno.h>
+#include <poll.h>
+#include <math.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,7 +18,7 @@
 
 struct ruuvi_raw {
     int events, control, timer;
-    bool scan_attempted;
+    bool scan_attempted, failed;
     bdaddr_t target;
     char mac[18];
     struct app_config cfg;
@@ -48,7 +50,7 @@ static void input(int fd,uint32_t events,void *data) {
     struct ruuvi_raw *s=data;
     if (events&(EPOLLHUP|EPOLLERR)) {
         daemon_log(LOG_ERR,"Ruuvi HCI socket lost; exiting combined session");
-        mainloop_exit_failure(); return;
+        s->failed=true; mainloop_exit_failure(); return;
     }
     /* Bound each dispatch so a busy radio cannot starve the DT24 ATT socket. */
     for (unsigned i=0;i<64;i++) {
@@ -56,7 +58,7 @@ static void input(int fd,uint32_t events,void *data) {
         ssize_t n=recv(fd,packet,sizeof(packet),MSG_DONTWAIT);
         if (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK)) return;
         if (n<0 && errno==EINTR) continue;
-        if (n<=0) { mainloop_exit_failure(); return; }
+        if (n<=0) { s->failed=true; mainloop_exit_failure(); return; }
         hci_adv_parse(packet,(size_t)n,s->target.b,received,s);
     }
 }
@@ -119,6 +121,24 @@ struct ruuvi_raw *ruuvi_raw_start(int adapter,const char *mac,const struct app_c
 fail:
     daemon_log(LOG_ERR,"Ruuvi raw scan setup failed: %s",strerror(errno));
     ruuvi_raw_stop(s);return NULL;
+}
+int ruuvi_raw_wait_first(struct ruuvi_raw *s,unsigned timeout_ms,int cancel_fd) {
+    if (!s || timeout_ms>20000) { errno=EINVAL; return -1; }
+    double deadline=now()+timeout_ms/1000.0;
+    while (!s->state.received) {
+        if (s->failed) return -1;
+        double remaining=deadline-now();
+        if (remaining<=0) return 0;
+        struct pollfd fds[2]={{s->events,POLLIN,0},{cancel_fd,POLLIN,0}};
+        int ret=poll(fds,2,(int)ceil(remaining*1000.0));
+        if (ret<0 && errno==EINTR) continue;
+        if (ret<0) return -1;
+        if (fds[1].revents) return -2;
+        if (fds[0].revents&(POLLERR|POLLHUP|POLLNVAL)) return -1;
+        if (fds[0].revents&POLLIN) input(s->events,EPOLLIN,s);
+        if (s->failed) return -1;
+    }
+    return 1;
 }
 void ruuvi_raw_stop(struct ruuvi_raw *s) {
     if (!s) return;
